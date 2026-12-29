@@ -151,11 +151,30 @@ function list(){return copy(read())}
 function get(id){const r=read().find(x=>x.id===id);return r?copy(r):undefined}
 function getByModel(clientId,model){return get(idFor(clientId,model))}
 function save(payload){
- if(payload.mode!=='tpm'||modelOf(payload)!=='MiniMax')bad('普通按量无需手工账单配置，请核对合同和价格来源。');
+ if(payload.mode!=='tpm'||modelOf(payload)!=='MiniMax')bad('普通按量无需手工出账配置，请核对合同和价格来源。');
  const record=normalize(copy(payload),new Date().toISOString()),all=read(),i=all.findIndex(x=>x.id===record.id);
  if(i===-1)all.push(record);else all[i]=record;write(all);return copy(record);
 }
 function remove(id){const all=read(),next=all.filter(x=>x.id!==id);if(next.length===all.length)return false;write(next);return true}
+// Closed-period rule in Shanghai time; completion of a calendar period is
+// not a claim that the underlying financial settlement/data are finalized.
+function maxClosedMonth(cycle,now=new Date()){
+ cycle=cycleOf(cycle);
+ if(!['financial','calendar'].includes(cycle))bad('请选择有效账期类型。');
+ if(typeof now==='string'&&!/([Zz]|[+-]\d{2}:?\d{2})$/.test(now))bad('用于校验账期的时间必须包含时区。');
+ const t=new Date(now);
+ if(!Number.isFinite(t.getTime()))bad('当前时间无效，无法校验账期。');
+ const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA-u-ca-gregory-nu-latn',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(t).filter(p=>p.type!=='literal').map(p=>[p.type,Number(p.value)]));
+ let y=parts.year,m=parts.month;
+ if(cycle==='calendar'||parts.day<=25){if(--m===0){m=12;y--}}
+ return String(y).padStart(4,'0')+'-'+String(m).padStart(2,'0');
+}
+function assertClosedMonth(period,cycle,now=new Date()){
+ if(typeof period!=='string'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(period))bad('请选择有效账单月份。');
+ const max=maxClosedMonth(cycle,now);
+ if(period>max)bad('所选账期尚未结束，暂不能导出。当前可选的最近完整账单月份为 '+max+'（上海时间）。');
+ return period;
+}
 function dateScope(period,cycle){
  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(period||'')||!['financial','calendar'].includes(cycle))bad('请选择有效账期。');
  const [y,m]=period.split('-').map(Number),fin=cycle==='financial';
@@ -204,16 +223,16 @@ function derive(record,period,cycle,scope){
  return result;
 }
 function find(clientId,models,period,cycle){
- cycle=cycleOf(cycle);const scope=dateScope(period,cycle),parts=[],missing=[],reasons={},missingKinds={};
+ cycle=cycleOf(cycle);assertClosedMonth(period,cycle);const scope=dateScope(period,cycle),parts=[],missing=[],reasons={},missingKinds={};
  for(const model of [...new Set(models||[])]){
   const isTpm=model==='MiniMax'||model===MODEL_IDS.MiniMax;
   try{
-   if(isTpm){const r=read().find(x=>x.id===idFor(clientId,model));if(!r)bad('未维护客户模型的MiniMax账单配置');parts.push(derive(r,period,cycle,scope))}
+   if(isTpm){const r=read().find(x=>x.id===idFor(clientId,model));if(!r)bad('未维护客户模型的MiniMax出账配置');parts.push(derive(r,period,cycle,scope))}
    else parts.push(deriveContract(contractGet(clientId,model),period,cycle,scope));
   }catch(e){missing.push(model);reasons[model]=e.message;missingKinds[model]=isTpm?'tpm':e.kind||'contract';}
  }
  return {parts,missing,reasons,missingKinds};
 }
 window.BillingContracts=Object.freeze({list:()=>copy(CONTRACTS),get:contractGet,isBusyDate,holidayDates:()=>CONTRACT_CALENDAR_HOLIDAYS.slice(),dayWindows:(model,date)=>copy(dayWindows(model,date))});
-window.BillingConfig=Object.freeze({list,get,getByModel,save,remove,find,key:KEY});
+window.BillingConfig=Object.freeze({list,get,getByModel,save,remove,find,maxClosedMonth,assertClosedMonth,key:KEY});
 })();

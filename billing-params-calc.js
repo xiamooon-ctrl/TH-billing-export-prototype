@@ -28,8 +28,6 @@ function decimal(value,digits,label,max=Infinity){
 }
 function price(v){if(!Array.isArray(v)||v.length!==3)fail('请完整填写三类单价。');return v.map((x,i)=>decimal(x,6,['未命中输入','缓存读取','输出'][i]+'单价'))}
 function integer(v,label){if(v===null||v===undefined||String(v).trim()==='')fail(label+'不能为空，明确为零时请填写0。');const n=Number(v);if(!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(n*1440))fail(label+'必须为有效非负整数。');return n}
-function slots(model){return model==='示例模型 A'?[['忙时',480,1440],['闲时',0,480]]:[['全天',0,1440]]}
-function segment(s){return s==='全时段'?'全天':s}
 function countUsage(p,model,date,slot,minutes,maxMinutes){
  // All usage numbers are fictional. Minute slicing simulates the system querying
  // only the intersection of the formal period and the configured daily slot.
@@ -106,6 +104,7 @@ function makeParamBill(payload,internal=true){
  const ps=Array.isArray(payload)?payload:[payload];
  if(!ps.length||ps.some(p=>!p))fail('缺少出账配置。');
  const base=ps[0],items=[],days=[],models=[],ranges=[];
+ window.BillingConfig.assertClosedMonth(base.period,base.cycle);
  for(const p of ps){
   checkClient(p.client);
   if(!internal&&['待核对','待配置','未配置','未确认'].includes(p.status))fail('所选计费配置尚未确认，请联系商务对接人。');
