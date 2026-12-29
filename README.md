@@ -21,3 +21,5 @@
 ## 数据与安全
 
 本包仅为静态交互原型，全部客户、模型、价格、用量均为合成数据。未接入任何真实服务或生产权限系统，localStorage 不是安全的服务器端数据库，也不应存入真实或敏感业务参数。账单数据仅供参考，实际费用以最终商务对接确认的结算口径为准。公开仓库可访问全部源文件，请勿加入账号、密钥或真实账单。
+
+- Each model uses its own configuration editor; the MiniMax editor has an initial TPM row.

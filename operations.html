@@ -261,11 +261,39 @@ $('new-client-search').oninput=()=>{clientOptions('new-client',$('new-client-sea
 $('new-config').onclick=()=>{$('new-client-search').value='';clientOptions('new-client');updateNewModels();$('create-error').textContent='';$('create-config').showModal()};
 $('create-close').onclick=$('create-cancel').onclick=()=>$('create-config').close();
 $('create-form').onsubmit=e=>{e.preventDefault();const client=clients.find(c=>c.id===$('new-client').value),model=$('new-model').value;if(!client||!model){$('create-error').textContent='请选择客户和模型。';return}const existing=BillingConfig.getByModel(client.id,model);if(existing){$('create-error').textContent='该客户和模型已有配置，请返回列表编辑。';return} $('create-config').close();editConfig({client,model,mode:contractMode(client,model)==='TPM包'?'tpm':'pay'},false)};
-function editConfig(record,existing=true){flow={client:record.client,model:record.model,mode:record.mode,record:existing?record:null};$('param-frame').src=flow.mode==='pay'?'billing-pay.html':'billing-tpm.html';$('param-dialog').showModal()}
-window.billingContext=()=>({client:flow.client,models:[flow.model],model:flow.model,record:flow.record,config:true});
-window.billingCancel=()=>{$('param-dialog').close();$('param-frame').removeAttribute('src');flow=null};
+// Build a fresh editor per configuration, so a prior iframe never flashes or
+// submits into the next model's configuration. Route by the selected contract.
+const EDITOR_REV='20261229-2';
+let editorSerial=0;
+function editConfig(record,existing=true){
+ const contract=contractMode(record.client,record.model);
+ const mode=contract==='TPM包'?'tpm':contract==='按量'?'pay':null;
+ if(!mode){toast('未找到该客户模型的计费方式。');return}
+ if(existing&&record.mode!==mode){toast('计费方式与客户模型不匹配，请核对配置。');return}
+ flow={client:record.client,model:record.model,mode,record:existing?record:null,serial:++editorSerial};
+ const dialog=$('param-dialog'),old=$('param-frame'),frame=document.createElement('iframe');
+ frame.id='param-frame';frame.title=mode==='tpm'?'MiniMax TPM 计费配置':'普通按量计费配置';
+ frame.style.cssText='display:block;border:0;width:100%;height:100%;background:transparent;visibility:hidden';
+ dialog.setAttribute('aria-label',frame.title);
+ const serial=flow.serial;
+ const loading=document.createElement('div');loading.id='param-loading';loading.style.cssText='position:absolute;inset:0;display:grid;place-content:center;gap:12px;text-align:center;background:white;border-radius:10px;color:#475569;font-size:14px';
+ loading.textContent='正在打开'+frame.title+'…';
+ const close=document.createElement('button');close.type='button';close.className='btn';close.textContent='取消';close.onclick=()=>window.billingCancel();loading.append(close);
+ dialog.querySelector('#param-loading')?.remove();dialog.prepend(loading);
+ frame.onload=()=>{
+  if(!flow||flow.serial!==serial||$('param-frame')!==frame)return;
+  let ready=false;try{ready=frame.contentDocument?.body?.dataset.editorMode===mode&&frame.contentDocument?.body?.dataset.editorReady==='true'}catch{}
+  if(ready){loading.remove();frame.style.visibility='visible'}
+  else {loading.firstChild.textContent='配置页面加载异常，请取消后重试。'}
+ };
+ frame.src=(mode==='tpm'?'billing-tpm.html':'billing-pay.html')+'?rev='+EDITOR_REV;
+ old.replaceWith(frame);
+ dialog.showModal()
+}
+window.billingContext=()=>{if(!flow)throw Error('配置会话已结束');return {client:flow.client,models:[flow.model],model:flow.model,mode:flow.mode,serial:flow.serial,record:flow.record,config:true}};
+window.billingCancel=()=>{const dialog=$('param-dialog');dialog.close();dialog.querySelector('#param-loading')?.remove();const frame=$('param-frame'),blank=document.createElement('iframe');blank.id='param-frame';blank.title='出账参数配置';blank.hidden=true;frame.replaceWith(blank);flow=null};
 $('param-dialog').addEventListener('cancel',e=>{e.preventDefault();window.billingCancel()});
-window.billingSubmit=payload=>{if(!flow)throw Error('配置会话已结束');payload.client=flow.client;payload.model=flow.model;payload.models=[flow.model];payload.mode=flow.mode;BillingConfig.save(payload);window.billingCancel();showPage(true);toast('账单配置已保存。')};
+window.billingSubmit=payload=>{if(!flow)throw Error('配置会话已结束');if(payload.mode!==flow.mode||payload.model!==flow.model||payload.serial!==flow.serial)throw Error('当前计费表单与所选模型不匹配，请重新打开配置。');payload.client=flow.client;payload.models=[flow.model];delete payload.serial;BillingConfig.save(payload);window.billingCancel();showPage(true);toast('账单配置已保存。')};
 form.onsubmit=e=>{e.preventDefault();const client=clients.find(c=>c.id===$('bill-client').value),models=[...document.querySelectorAll('[name=bill-model-option]:checked')].map(x=>x.value),period=$('export-period').value,cycle=$('export-cycle').value;
  $('go-config').hidden=true;if(!client||!models.length||!period){$('form-error').textContent='请选择客户、账期和至少一个模型';return}
  try{const found=BillingConfig.find(client.id,models,period,cycle);if(found.missing.length){$('form-error').textContent='计费配置缺失或日期未覆盖：'+found.missing.map(m=>m+(found.reasons?.[m]?'（'+found.reasons[m]+'）':'')).join('、')+'。请先完成维护。';$('go-config').hidden=false;return}const data=makeParamBill(found.parts,true),filename=client.name+'_TokenHub内部核对账单_'+period+'.xlsx';
