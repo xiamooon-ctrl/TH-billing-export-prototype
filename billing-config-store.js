@@ -2,7 +2,7 @@
 // Prototype only; no production data, authentication, or backend persistence.
 (function(){
 'use strict';
-const KEY='tokenhub-billing-config-v8-modelid',MODEL_IDS=Object.freeze({'示例模型 A':'DEMO-MODEL-A','示例模型 B':'DEMO-MODEL-B','示例模型 C':'DEMO-MODEL-C','MiniMax':'DEMO-MODEL-MINIMAX'}),MODELS=Object.keys(MODEL_IDS);
+const KEY='tokenhub-billing-config-v12-modelid',LEGACY_KEY='tokenhub-billing-config-v8-modelid',MODEL_IDS=Object.freeze({'示例模型 A':'DEMO-MODEL-A','示例模型 B':'DEMO-MODEL-B','示例模型 C':'DEMO-MODEL-C','MiniMax':'DEMO-MODEL-MINIMAX'}),MODELS=Object.keys(MODEL_IDS);
 const copy=x=>JSON.parse(JSON.stringify(x));
 const cycleOf=s=>s==='natural'?'calendar':s;
 const idFor=(clientId,model)=>[clientId,MODEL_IDS[model]||model].map(encodeURIComponent).join('|');
@@ -11,9 +11,47 @@ const modelOf=p=>p.model||p.models?.[0];
 const validDate=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s+'T00:00:00Z'))&&iso(new Date(s+'T00:00:00Z'))===s;
 const validStamp=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s)&&validDate(s.slice(0,10))&&Number(s.slice(11,13))<24&&Number(s.slice(14,16))<60;
 const minOf=s=>Number(s.slice(11,13))*60+Number(s.slice(14,16));
-const slotOf=s=>s==='全时段'?'全天':s;
-const slots=m=>m==='示例模型 A'?[['忙时',480,1440],['闲时',0,480]]:[['全天',0,1440]];
 const bad=m=>{throw Error(m)};
+// An immutable, entirely fictional stand-in for the existing contract/pricing
+// service. It is NOT the operator-maintained MiniMax configuration store.
+const CONTRACT_CALENDAR_HOLIDAYS=Object.freeze(['2026-11-11','2026-12-25','2027-01-01','2027-02-08']);
+function isBusyDate(date){if(!validDate(date))return false;const wd=new Date(date+'T00:00:00Z').getUTCDay();return wd>=1&&wd<=5&&!CONTRACT_CALENDAR_HOLIDAYS.includes(date)}
+function dayWindows(model,date){
+ if(model!=='示例模型 A')return [{segment:'全天',windows:[[0,1440]]}];
+ if(!isBusyDate(date))return [{segment:'闲时',windows:[[0,1440]]}];
+ return [{segment:'忙时',windows:[[540,1260]]},{segment:'闲时',windows:[[0,540],[1260,1440]]}];
+}
+const CONTRACTS=(()=>{
+ const rows=[];
+ for(const [i,name] of ['A','B','C','D'].entries())for(const [j,model] of MODELS.slice(0,3).entries()){
+  // Explicit missing-contract, missing-formal-date, missing-price fixtures.
+  if(name==='B'&&j===2)continue;
+  const client={id:'DEMO-1000'+(i+1),name:'示例客户'+name},id='DEMO-CONTRACT-'+name+'-'+['A','B','C'][j],factor=i+1;
+  const formalStart=name==='B'&&j===1?null:'2026-11-03T'+(j===0?'12:00':'00:00');
+  const row={id,client,model,modelId:MODEL_IDS[model],formalStart,priceRecords:[]};
+  const add=(version,effective,end,segment,unit,price)=>row.priceRecords.push({version,effective,end,segment,unit,price:price.map(n=>n*factor)});
+  if(j===0){
+   add('V1','2026-10-26','2026-11-15','忙时','百万Token',[2,.2,8]);
+   add('V1','2026-10-26','2026-11-15','闲时','百万Token',[1,.1,4]);
+   add('V2','2026-11-16','','忙时','百万Token',[3,.3,9]);
+   add('V2','2026-11-16','','闲时','百万Token',[1.5,.15,5]);
+  }else if(j===1){
+   add('V1','2026-10-26',name==='C'?'2026-11-10':'','全天','千Token',[.0015,.00015,.006]);
+  }else add('V1','2026-10-26','','全天','Token',[.0000022,.0000003,.0000065]);
+  rows.push(row);
+ }
+ return rows;
+})();
+function contractGet(clientId,model){const r=CONTRACTS.find(c=>c.client.id===clientId&&(c.model===model||c.modelId===model));return r?copy(r):undefined}
+function normalizeContractPrice(row){
+ const factor={'Token':1000000,'千Token':1000,'百万Token':1}[row.unit];
+ if(!factor||!Array.isArray(row.price)||row.price.length!==3)bad('合同价单位或三类单价缺失');
+ // Keep the source unit explicitly; normalize to workbook's 元/百万Token.
+ // Reject rather than round an unsupported price precision.
+ return row.price.map(x=>number(number(x,12,'合同结算单价')*factor,6,'标准化合同价'));
+}
+function contractFail(kind,message){const e=Error(message);e.kind=kind;throw e;}
+
 function number(v,d,label,max=Infinity){
  if(v===null||v===undefined||String(v).trim()==='')bad(label+'不能为空。');
  const n=Number(v),scale=10**d,scaled=Math.round(n*scale);
@@ -72,20 +110,9 @@ function migrateTpmRanges(source,ui){
 }
 function normalize(p,updatedAt){
  const client=p.client,model=modelOf(p),mode=p.mode,formalStart=p.formalStart;
- if(!client||!/^DEMO-\d+$/.test(client.id)||!/^示例客户/.test(client.name)||!MODELS.includes(model)||!['pay','tpm'].includes(mode)||p.models?.length>1||(model==='MiniMax')!==(mode==='tpm'))bad('请按客户实际计费模式逐模型保存演示配置。');
+ if(!client||!/^DEMO-\d+$/.test(client.id)||!/^示例客户/.test(client.name)||model!=='MiniMax'||mode!=='tpm'||p.models?.length>1)bad('请按客户实际计费模式逐模型保存演示配置。');
  if(!validStamp(formalStart))bad('请填写有效的转正时间。');
  const item={id:idFor(client.id,model),client:copy(client),model,modelId:MODEL_IDS[model],models:[model],mode,formalStart,updatedAt:updatedAt||p.updatedAt||new Date().toISOString(),status:p.status||'已保存'};
- if(mode==='pay'){
-  if(p.prices!==undefined&&!Array.isArray(p.prices))bad('价格生效配置格式无效。');
-  const keys=new Set();
-  item.prices=(p.prices||[]).map(r=>{
-   const segment=slotOf(r.segment||r.slot);
-   if(r.model&&r.model!==model||!slots(model).some(([s])=>s===segment)||!validDate(r.effective))bad('模型计费时段或价格生效日期无效。');
-   const k=segment+'|'+r.effective;if(keys.has(k))bad('同一时段、同一生效日不能重复配置。');keys.add(k);
-   return {model,segment,effective:r.effective,price:price(r.price)};
-  }).sort((a,b)=>a.segment.localeCompare(b.segment)||a.effective.localeCompare(b.effective));
-  if(p.overrides)item.overrides=copy(p.overrides);
- }else{
   const ui=p.ui||{},source=ui.ranges||{},splitPrice=!!ui.splitPrice;
   let basePrice=[],priceRows=rangesOf(source.price,'price');
   if(Array.isArray(ui.basePrice)&&ui.basePrice.length&&ui.basePrice.some(v=>String(v??'').trim()!==''))basePrice=price(ui.basePrice,'三类折前单价');
@@ -93,31 +120,27 @@ function normalize(p,updatedAt){
   // Price is always stored as date segments even if the editor uses one base price.
   if(!splitPrice&&!basePrice.length&&priceRows.length===1)basePrice=priceRows[0].values.slice();
   item.ui={tpmRangeVersion:2,ranges:{tpm:migrateTpmRanges(source.tpm,ui),discount:rangesOf(source.discount,'discount'),price:priceRows},basePrice,splitPrice};
- }
  return item;
 }
 function seed(){
  const client={id:'DEMO-10001',name:'示例客户A'},formalStart='2026-11-03T00:00';
- return MODELS.map(model=>{
-  const mode=model==='MiniMax'?'tpm':'pay',rec={client,model,mode,formalStart,status:'已保存'};
-  if(mode==='pay'){
-   const setups=model==='示例模型 A'?[['忙时',[2,.2,8]],['闲时',[1,.1,4]]]:[['全天',model==='示例模型 B'?[1.5,.15,6]:[2.2,.3,6.5]]];
-   rec.prices=setups.map(([segment,price])=>({model,segment,price,effective:'2026-10-26'}));
-  }else{
+ return ['MiniMax'].map(model=>{
+  const rec={client,model,mode:'tpm',formalStart,status:'已保存'};
    rec.ui={tpmRangeVersion:2,ranges:{tpm:[{lo:'2026-11-03',hi:'2026-11-15',values:[32000]},{lo:'2026-11-15',hi:'2026-11-19',values:[48000]},{lo:'2026-11-19',hi:'2026-11-20',values:[0]},{lo:'2026-11-20',hi:'',values:[48000]}],discount:[{lo:'2026-11-03',hi:'2026-11-14',values:[80]},{lo:'2026-11-15',hi:'',values:[70]}],price:[{lo:'2026-11-03',hi:'',values:[2.4,.18,7.6]}]},basePrice:[2.4,.18,7.6],splitPrice:false};
-  }
   return normalize(rec,'2026-12-01T00:00:00.000Z');
  });
 }
 function read(){
- let raw;try{raw=localStorage.getItem(KEY)}catch(e){bad('当前浏览器无法读取演示计费配置。')}
+ let raw,legacy=false;
+ try{raw=localStorage.getItem(KEY);if(raw===null){raw=localStorage.getItem(LEGACY_KEY);legacy=raw!==null}}catch(e){bad('当前浏览器无法读取演示计费配置。')}
  if(raw===null){const data=seed();write(data);return data}
  let data;
  try{data=JSON.parse(raw);if(!Array.isArray(data)||new Set(data.map(r=>r.id)).size!==data.length)throw Error()}catch(e){bad('演示计费配置损坏，请联系运营重新配置。')}
- let changed=false;
- const migrated=data.map(r=>{
-  if(r.mode!=='tpm'||r.ui?.tpmRangeVersion===2)return r;
-  // Validate before writing anything; invalid legacy data remain untouched.
+ // Only preserve MiniMax. The old storage key is never overwritten; ordinary
+ // pricing now comes entirely from the independent contract source.
+ let changed=legacy||data.some(r=>r.mode!=='tpm');
+ const migrated=data.filter(r=>r.mode==='tpm').map(r=>{
+  if(r.ui?.tpmRangeVersion===2)return r;
   const normalized=normalize(r);changed=true;return {...r,ui:normalized.ui};
  });
  if(changed)write(migrated);
@@ -128,6 +151,7 @@ function list(){return copy(read())}
 function get(id){const r=read().find(x=>x.id===id);return r?copy(r):undefined}
 function getByModel(clientId,model){return get(idFor(clientId,model))}
 function save(payload){
+ if(payload.mode!=='tpm'||modelOf(payload)!=='MiniMax')bad('普通按量无需手工账单配置，请核对合同和价格来源。');
  const record=normalize(copy(payload),new Date().toISOString()),all=read(),i=all.findIndex(x=>x.id===record.id);
  if(i===-1)all.push(record);else all[i]=record;write(all);return copy(record);
 }
@@ -137,18 +161,35 @@ function dateScope(period,cycle){
  const [y,m]=period.split('-').map(Number),fin=cycle==='financial';
  return {lo:iso(new Date(Date.UTC(y,fin?m-2:m-1,fin?26:1))),hi:iso(new Date(Date.UTC(y,fin?m-1:m,fin?25:0)))};
 }
+function deriveContract(r,period,cycle,scope){
+ if(!r)contractFail('contract','未查询到客户模型的有效合同，请联系商务核对合同');
+ if(!validStamp(r.formalStart))contractFail('contract','合同缺正式计费开始时间，请核对合同');
+ const start=scope.lo+'T00:00',end=scope.hi+'T23:59',from=r.formalStart>start?r.formalStart:start;
+ if(from>end)contractFail('contract','本账期尚未正式计费，请核对合同生效时间');
+ const days=[];
+ for(let d=new Date(from.slice(0,10)+'T00:00:00Z');iso(d)<=scope.hi;d.setUTCDate(d.getUTCDate()+1)){
+  const date=iso(d),startMin=date===from.slice(0,10)?minOf(from):0,slots=[];
+  for(const {segment,windows} of dayWindows(r.model,date)){
+   const fullMinutes=windows.reduce((n,[a,b])=>n+b-a,0),minutes=windows.reduce((n,[a,b])=>n+Math.max(0,b-Math.max(a,startMin)),0);
+   if(!minutes)continue;
+   const active=r.priceRecords.filter(p=>p.segment===segment&&validDate(p.effective)&&p.effective<=date&&(!p.end||validDate(p.end)&&date<=p.end));
+   if(active.length!==1)contractFail('price',date+' '+segment+(active.length?'存在多个有效合同价版本':'缺少有效合同价')+'，请联系商务核对定价');
+   const row=active[0];let normalized;
+   try{normalized=normalizeContractPrice(row)}catch(e){contractFail('price',date+' '+segment+' '+e.message+'，请联系商务核对定价')}
+   slots.push({slot:segment,minutes,fullMinutes,effective:row.effective,version:row.version,contractId:r.id,sourceUnit:row.unit,price:normalized});
+  }
+  days.push({date,slots});
+ }
+ return {client:r.client,mode:'pay',model:r.model,models:[r.model],modelId:r.modelId,contractId:r.id,source:'contract',formalStart:r.formalStart,period,cycle,from,end,days};
+}
 function derive(record,period,cycle,scope){
  const r=normalize(record),start=scope.lo+'T00:00',end=scope.hi+'T23:59',from=r.formalStart>start?r.formalStart:start;
  if(['待核对','待配置','未配置','未确认'].includes(r.status))bad('配置尚未确认');
  if(from>end)bad('本账期内尚未转正，无正式计费范围');
  const result={...r,period,cycle,from,end};delete result.overrides;
  const days=[];for(let day=new Date(from.slice(0,10)+'T00:00:00Z');iso(day)<=scope.hi;day.setUTCDate(day.getUTCDate()+1))days.push(iso(day));
- if(r.mode==='pay'){
-  for(const day of days)for(const [segment,a,b] of slots(r.model)){
-   if(day===from.slice(0,10)&&minOf(from)>=b)continue;
-   if(!r.prices.some(p=>p.segment===segment&&p.effective<=day))bad(day+' '+segment+'缺少已生效价格');
-  }
- }else{
+ if(r.mode!=='tpm')bad('普通按量请使用合同价格来源。');
+ {
   const {ranges}=r.ui;
   const findRange=(kind,date)=>ranges[kind].find(x=>x.lo<=date&&(!x.hi||(kind==='tpm'?date<x.hi:date<=x.hi)));
   result.days=days.map(date=>{
@@ -163,13 +204,16 @@ function derive(record,period,cycle,scope){
  return result;
 }
 function find(clientId,models,period,cycle){
- cycle=cycleOf(cycle);const scope=dateScope(period,cycle),all=read(),parts=[],missing=[],reasons={};
+ cycle=cycleOf(cycle);const scope=dateScope(period,cycle),parts=[],missing=[],reasons={},missingKinds={};
  for(const model of [...new Set(models||[])]){
-  const r=all.find(x=>x.id===idFor(clientId,model));
-  if(!r){missing.push(model);reasons[model]='未维护客户模型的计费配置';continue}
-  try{parts.push(derive(r,period,cycle,scope))}catch(e){missing.push(model);reasons[model]=e.message}
+  const isTpm=model==='MiniMax'||model===MODEL_IDS.MiniMax;
+  try{
+   if(isTpm){const r=read().find(x=>x.id===idFor(clientId,model));if(!r)bad('未维护客户模型的MiniMax账单配置');parts.push(derive(r,period,cycle,scope))}
+   else parts.push(deriveContract(contractGet(clientId,model),period,cycle,scope));
+  }catch(e){missing.push(model);reasons[model]=e.message;missingKinds[model]=isTpm?'tpm':e.kind||'contract';}
  }
- return {parts,missing,reasons};
+ return {parts,missing,reasons,missingKinds};
 }
+window.BillingContracts=Object.freeze({list:()=>copy(CONTRACTS),get:contractGet,isBusyDate,holidayDates:()=>CONTRACT_CALENDAR_HOLIDAYS.slice(),dayWindows:(model,date)=>copy(dayWindows(model,date))});
 window.BillingConfig=Object.freeze({list,get,getByModel,save,remove,find,key:KEY});
 })();
