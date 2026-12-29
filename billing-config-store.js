@@ -25,23 +25,50 @@ function price(values,label='三类单价'){
  return values.map(v=>number(v,6,label));
 }
 function tpm(v){const n=number(v,0,'每日计费TPM');if(!Number.isSafeInteger(n)||!Number.isSafeInteger(n*1440))bad('计费TPM必须为有效非负整数。');return n;}
-function rangesOf(input,kind){
+function rangesOf(input,kind,halfOpen=kind==='tpm'){
  if(input===undefined||input===null)return [];
  if(!Array.isArray(input))bad('日期分段格式无效。');
  const labels={tpm:'TPM',discount:'综合折扣',price:'折前单价'},label=labels[kind];
  const rows=input.map((r,i)=>{
   const lo=r.lo,hi=r.hi??'',v=r.values;
-  if(!validDate(lo)||!(hi===''||validDate(hi))||hi&&hi<lo)bad(label+'第'+(i+1)+'段起止日期无效。');
+  if(!validDate(lo)||!(hi===''||validDate(hi))||hi&&(halfOpen?hi<=lo:hi<lo))bad(label+'第'+(i+1)+'段起止日期无效。');
   let values;
   if(kind==='price')values=price(v,label);
   else{
    if(!Array.isArray(v)||v.length!==1)bad(label+'第'+(i+1)+'段缺少数值。');
-   values=[kind==='tpm'?tpm(v[0]):number(v[0],2,label,100)];
+   values=[kind==='tpm'?tpm(v[0]):v[0]==='pending'?'pending':number(v[0],2,label,100)];
   }
   return {lo,hi,values};
  }).sort((a,b)=>a.lo.localeCompare(b.lo));
- for(let i=1;i<rows.length;i++)if(!rows[i-1].hi||rows[i].lo<=rows[i-1].hi)bad(label+'日期段不可重叠：'+rows[i].lo+'。');
+ for(let i=1;i<rows.length;i++)if(!rows[i-1].hi||(halfOpen?rows[i].lo<rows[i-1].hi:rows[i].lo<=rows[i-1].hi))bad(label+'日期段不可重叠：'+rows[i].lo+'。');
  return rows;
+}
+function nextDate(day){
+ const d=new Date(day+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+1);
+ const next=iso(d);if(!validDate(next))bad('TPM结束日期超出可用范围。');return next;
+}
+// Legacy ranges ended inclusively; replace each old daily override with an
+// equivalent one-day interval. Keep gaps, infinite tails and explicit zeroes.
+function migrateTpmRanges(source,ui){
+ if(ui.tpmRangeVersion===2){
+  if(Object.values(ui.dailyOverrides||{}).some(v=>v!==null&&v!==undefined&&String(v).trim()!==''))bad('新版TPM只支持日期段，不支持逐日覆盖。');
+  return rangesOf(source,'tpm',true);
+ }
+ if(ui.tpmRangeVersion!==undefined&&ui.tpmRangeVersion!==1)bad('无法识别TPM日期段版本。');
+ let rows=rangesOf(source,'tpm',false).map(r=>({...r,hi:r.hi?nextDate(r.hi):''}));
+ for(const [day,value] of Object.entries(ui.dailyOverrides||{}).sort(([a],[b])=>a.localeCompare(b))){
+  if(!validDate(day))bad('原逐日TPM日期无效。');
+  if(value===null||value===undefined||String(value).trim()==='')continue;
+  const n=tpm(value),next=nextDate(day),i=rows.findIndex(r=>r.lo<=day&&(!r.hi||day<r.hi));
+  if(i<0){rows.push({lo:day,hi:next,values:[n]});continue}
+  const old=rows[i];if(old.values[0]===n)continue;
+  const replacement=[];
+  if(old.lo<day)replacement.push({...old,hi:day});
+  replacement.push({lo:day,hi:next,values:[n]});
+  if(!old.hi||next<old.hi)replacement.push({...old,lo:next});
+  rows.splice(i,1,...replacement);
+ }
+ return rangesOf(rows,'tpm',true);
 }
 function normalize(p,updatedAt){
  const client=p.client,model=modelOf(p),mode=p.mode,formalStart=p.formalStart;
@@ -65,13 +92,7 @@ function normalize(p,updatedAt){
   if(!splitPrice&&basePrice.length)priceRows=[{lo:formalStart.slice(0,10),hi:'',values:basePrice.slice()}];
   // Price is always stored as date segments even if the editor uses one base price.
   if(!splitPrice&&!basePrice.length&&priceRows.length===1)basePrice=priceRows[0].values.slice();
-  const dailyOverrides={};
-  for(const [day,value] of Object.entries(ui.dailyOverrides||{})){
-   if(!validDate(day))bad('逐日TPM日期无效。');
-   if(value===null||value===undefined||String(value).trim()==='')continue;
-   dailyOverrides[day]=String(tpm(value));
-  }
-  item.ui={ranges:{tpm:rangesOf(source.tpm,'tpm'),discount:rangesOf(source.discount,'discount'),price:priceRows},dailyOverrides,basePrice,splitPrice};
+  item.ui={tpmRangeVersion:2,ranges:{tpm:migrateTpmRanges(source.tpm,ui),discount:rangesOf(source.discount,'discount'),price:priceRows},basePrice,splitPrice};
  }
  return item;
 }
@@ -83,7 +104,7 @@ function seed(){
    const setups=model==='示例模型 A'?[['忙时',[2,.2,8]],['闲时',[1,.1,4]]]:[['全天',model==='示例模型 B'?[1.5,.15,6]:[2.2,.3,6.5]]];
    rec.prices=setups.map(([segment,price])=>({model,segment,price,effective:'2026-10-26'}));
   }else{
-   rec.ui={ranges:{tpm:[{lo:'2026-11-03',hi:'2026-11-14',values:[32000]},{lo:'2026-11-15',hi:'',values:[48000]}],discount:[{lo:'2026-11-03',hi:'2026-11-14',values:[80]},{lo:'2026-11-15',hi:'',values:[70]}],price:[{lo:'2026-11-03',hi:'',values:[2.4,.18,7.6]}]},dailyOverrides:{'2026-11-19':'0'},basePrice:[2.4,.18,7.6],splitPrice:false};
+   rec.ui={tpmRangeVersion:2,ranges:{tpm:[{lo:'2026-11-03',hi:'2026-11-15',values:[32000]},{lo:'2026-11-15',hi:'2026-11-19',values:[48000]},{lo:'2026-11-19',hi:'2026-11-20',values:[0]},{lo:'2026-11-20',hi:'',values:[48000]}],discount:[{lo:'2026-11-03',hi:'2026-11-14',values:[80]},{lo:'2026-11-15',hi:'',values:[70]}],price:[{lo:'2026-11-03',hi:'',values:[2.4,.18,7.6]}]},basePrice:[2.4,.18,7.6],splitPrice:false};
   }
   return normalize(rec,'2026-12-01T00:00:00.000Z');
  });
@@ -91,7 +112,16 @@ function seed(){
 function read(){
  let raw;try{raw=localStorage.getItem(KEY)}catch(e){bad('当前浏览器无法读取演示计费配置。')}
  if(raw===null){const data=seed();write(data);return data}
- try{const data=JSON.parse(raw);if(!Array.isArray(data)||new Set(data.map(r=>r.id)).size!==data.length)throw Error();return data}catch(e){bad('演示计费配置损坏，请联系运营重新配置。')}
+ let data;
+ try{data=JSON.parse(raw);if(!Array.isArray(data)||new Set(data.map(r=>r.id)).size!==data.length)throw Error()}catch(e){bad('演示计费配置损坏，请联系运营重新配置。')}
+ let changed=false;
+ const migrated=data.map(r=>{
+  if(r.mode!=='tpm'||r.ui?.tpmRangeVersion===2)return r;
+  // Validate before writing anything; invalid legacy data remain untouched.
+  const normalized=normalize(r);changed=true;return {...r,ui:normalized.ui};
+ });
+ if(changed)write(migrated);
+ return migrated;
 }
 function write(data){try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){bad('当前浏览器无法保存演示计费配置。')}}
 function list(){return copy(read())}
@@ -119,15 +149,15 @@ function derive(record,period,cycle,scope){
    if(!r.prices.some(p=>p.segment===segment&&p.effective<=day))bad(day+' '+segment+'缺少已生效价格');
   }
  }else{
-  const {ranges,dailyOverrides}=r.ui;
-  const findRange=(kind,date)=>ranges[kind].find(x=>x.lo<=date&&(!x.hi||date<=x.hi));
+  const {ranges}=r.ui;
+  const findRange=(kind,date)=>ranges[kind].find(x=>x.lo<=date&&(!x.hi||(kind==='tpm'?date<x.hi:date<=x.hi)));
   result.days=days.map(date=>{
-   const tr=findRange('tpm',date),dr=findRange('discount',date),pr=findRange('price',date),override=dailyOverrides[date];
-   const final=override!==undefined?Number(override):tr?.values[0];
+   const tr=findRange('tpm',date),dr=findRange('discount',date),pr=findRange('price',date);
+   const final=tr?.values[0];
    if(final===undefined)bad(date+'缺少计费TPM');
    if(!dr)bad(date+'缺少综合折扣');
    if(!pr)bad(date+'缺少三类折前单价');
-   return {date,rangeVal:tr?.values[0],raw:override??'',explicit:override!==undefined,final,discount:dr.values[0],price:pr.values.slice(),valid:true};
+   return {date,final,discount:dr.values[0]==='pending'?100:dr.values[0],discountPending:dr.values[0]==='pending',price:pr.values.slice(),valid:true};
   });
  }
  return result;

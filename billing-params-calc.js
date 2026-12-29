@@ -97,7 +97,8 @@ function tpm(p,scope){
  }
  for(const date of expected){
   const d=map.get(date);if(!d)fail(date+' 缺少每日TPM、价格及综合折扣。');
-  const ps=price(d.price),t=integer(d.final,date+' 计费TPM'),discount=decimal(d.discount,2,date+' 综合折扣',100);
+  const ps=price(d.price),t=integer(d.final,date+' 计费TPM'),discount=decimal(d.discount,2,date+' 综合折扣',100),discountPending=d.discountPending===true;
+  if(discountPending&&discount!==10000n)fail(date+' 待确认折扣的对客参考值必须为100%。');
   const minutes=date===scope.from.slice(0,10)?1440-minute(scope.from):1440;
   const u=countUsage(p,model,date,'全天',minutes,1440),charge=t*1440;
   let raw=null,split=null,status='已确认',reason='';
@@ -108,7 +109,8 @@ function tpm(p,scope){
    const weighted=BigInt(u.miss)*ps[0]+BigInt(u.cache)*ps[1]+BigInt(u.output)*ps[2];
    raw=rational(BigInt(charge)*weighted*discount,BigInt(u.total)*100000000000000n);
   }
-  result.push({...u,model,date,tpm:t,charge,discount:Number(discount),price:ps.map(x=>Number(x)/10000),split,raw,status,reason});
+  if(discountPending){if(status==='已确认'){status='折扣待确认';reason='综合折扣尚未确认，正式费用待核对。'}else{status='折扣待确认 / 用量待核对';reason='综合折扣尚未确认；'+reason}}
+  result.push({...u,model,date,tpm:t,charge,discountPending,discount:Number(discount),price:ps.map(x=>Number(x)/10000),split,raw,status,reason});
  }
  return {items:[],days:result,models:[model]};
 }
@@ -134,8 +136,8 @@ function makeParamBill(payload,internal=true){
   items.push(...part.items);days.push(...part.days);models.push(...part.models);ranges.push(p.mode==='pay'&&p.overrides?part.models.map(m=>m+'：'+(p.overrides[m]&&p.overrides[m]>scope.start?p.overrides[m]:p.overrides[m]?scope.start:scope.from)).join('；'):(p.mode==='tpm'?'MiniMax：':'普通按量：')+scope.from);
  }
  if(!items.length&&!days.length)fail('本账期没有有效正式计费用量。');
- const valid=[...items,...days].filter(r=>r.status==='已确认'&&r.raw),pending=[...items,...days].filter(r=>r.status!=='已确认'),data={items,days};
- if(!internal&&pending.length)fail('所选账期存在待核对用量或费用，暂不可导出，请联系商务对接人。');
+ const records=[...items,...days],valid=records.filter(r=>(r.status==='已确认'||!internal&&r.status==='折扣待确认')&&r.raw),pending=records.filter(r=>r.status!=='已确认'),pendingDiscount=days.filter(r=>r.discountPending),pendingUsage=pending.filter(r=>r.status!=='折扣待确认'),data={items,days};
+ if(!internal&&pendingUsage.length)fail('所选账期存在待核对用量或费用，暂不可导出，请联系商务对接人。');
  const parts=[{sheet:'普通按量',column:internal?'R':'N',count:items.length},{sheet:'MiniMax日计费',column:'R',count:days.length}];
  const [lo,hi]=dateBounds(base),summary=[
  [internal?'运营内部核对账单（虚构演示）':'客户参考账单（虚构演示）'],['客户名称',base.client.name],['租户ID',base.client.id],['账单月份',base.period],['币种','CNY'],['生成时间',new Date().toISOString()],
@@ -146,7 +148,8 @@ function makeParamBill(payload,internal=true){
  internal?['内部用途','仅供内部使用，勿直接对客发放']:['结算声明','账单数据仅供参考，实际费用以最终商务对接确认的结算口径为准']
  ];
  if(days.length)summary.push(['TPM包说明','计费 Token=确认 TPM×1440；按实际用量占比分摊；折前价×综合折扣，仅应用一次。首日实际用量仅统计转正以后，支付按当日确认 TPM×1440；不足整日的TPM规则待确认。']);
- if(pending.length)summary.push(['未完成计价说明','有 '+pending.length+' 项费用待核对，金额留空、不计合计；'+pending.map(r=>r.date+'（'+r.reason+'）').join('；')]);
+ if(pendingDiscount.length)summary.push(['折扣说明',internal?'以下日期综合折扣待确认，费用留空、不计入已确认合计：'+pendingDiscount.map(r=>r.date).join('、'):'以下日期综合折扣尚未确认，暂按100%（不打折）计算参考金额，最终费用以商务确认的结算口径为准：'+pendingDiscount.map(r=>r.date).join('、')]);
+ if(internal&&pending.length)summary.push(['未完成计价说明','有 '+pending.length+' 项费用待核对，金额留空、不计合计；'+pending.map(r=>r.date+'（'+r.reason+'）').join('；')]);
  const sheets=[{name:'账单摘要',rows:summary,widths:[26,125]},payTable(base.period,base.client,data,internal)];
  if(days.length)sheets.push(internal?tpmTable(base.period,base.client,data,true):customerTpmTable(data));
  return xlsx(sheets);
