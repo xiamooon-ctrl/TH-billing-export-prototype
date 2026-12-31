@@ -152,4 +152,4 @@ document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{document.quer
 document.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-range]').forEach(x=>x.classList.toggle('selected',x===b));$('usage-custom').hidden=b.dataset.range!=='自定义';$('range-caption').textContent=b.dataset.range==='自定义'?'选择用量统计日期（非财务账期）':'示例日期范围 · '+b.dataset.range});
 if($('usage-time'))$('usage-time').onchange=()=>$('usage-custom').hidden=$('usage-time').value!=='自定义';
 
-</script><script src="billing-config-store.js?v=cycle-visible-1"></script><script src="billing-params-calc.js?v=cycle-visible-1"></script><script>refreshClosedMonth()</script></body></html>
+</script><script src="billing-config-store.js?v=cycle-visible-1"></script><script src="billing-params-calc.js?v=summary-simple-1"></script><script>refreshClosedMonth()</script></body></html>

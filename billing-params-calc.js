@@ -121,15 +121,11 @@ function makeParamBill(payload,internal=true){
  if(!internal&&pendingUsage.length)fail('所选账期存在待核对用量或费用，暂不可导出，请联系商务对接人。');
  const parts=[{sheet:'普通按量',column:internal?'L':'H',count:items.length},{sheet:'MiniMax日计费',column:'R',count:days.length}];
  const [lo,hi]=dateBounds(base),summary=[
- [internal?'运营内部核对账单（虚构演示）':'客户参考账单（虚构演示）'],['客户名称',base.client.name],['租户ID',base.client.id],[base.cycle==='custom'?'账单区间':'账单月份',base.cycle==='custom'?lo+' 至 '+hi:base.period],['币种','CNY'],['生成时间',new Date().toISOString()],
+ [internal?'运营内部核对账单':'客户参考账单'],['客户名称',base.client.name],['租户ID',base.client.id],[base.cycle==='custom'?'账单区间':'账单月份',base.cycle==='custom'?lo+' 至 '+hi:base.period],['币种','CNY'],['生成时间',new Date().toISOString()],
  ['账单金额合计（元）',valid.length?fx(amountExpression(parts),roundYuan(sumRat(valid.map(r=>r.raw))),1):null],
  ['账期类型',base.cycle==='custom'?'自定义时间范围（按日，含开始及结束日）':base.cycle==='financial'?'财务月（上月26日至本月25日）':'自然月'],['账期范围',lo+' 00:00 至 '+hi+' 23:59（上海时间）'],['实际计费范围',ranges.join('；')],['模型筛选',models.join('、')],
- ['合计说明','普通按量使用合同有效期间、正式计费起点及各计费项历史有效结算价；原合同单价及单位保留，费用按实际用量÷结算单位数量×最终合同单价计算；先汇总未舍入金额，最后按分舍入。'],
- ['数据说明','本账单客户、用量、单价、TPM及折扣均为虚构演示；系统取数仅计正式生效后范围；整数示例数据便于手工核验。'],
  internal?['内部用途','仅供内部使用，勿直接对客发放']:['结算声明','账单数据仅供参考，实际费用以最终商务对接确认的结算口径为准']
  ];
- if(items.length)summary.push(['普通按量说明','忙闲时示例模型：工作日 09:00–21:00 为忙时，其余为闲时；全天计价模型按有效合同价。逐日期、模型、时段、计费项及历史价版本列示；合同示例日历、价格和用量均为虚构，历史价按各计费项独立生效日适用。']);
- if(days.length)summary.push(['TPM包说明','计费 Token=确认 TPM×1440；按实际用量占比分摊；折前价×综合折扣，仅应用一次。首日实际用量仅统计转正以后，支付按当日确认 TPM×1440；不足整日的TPM规则待确认。']);
  if(pendingDiscount.length)summary.push(['折扣说明',internal?'以下日期综合折扣待确认，费用留空、不计入已确认合计：'+pendingDiscount.map(r=>r.date).join('、'):'以下日期综合折扣尚未确认，暂按100%（不打折）计算参考金额，最终费用以商务确认的结算口径为准：'+pendingDiscount.map(r=>r.date).join('、')]);
  if(internal&&pending.length)summary.push(['未完成计价说明','有 '+pending.length+' 项费用待核对，金额留空、不计合计；'+pending.map(r=>r.date+'（'+r.reason+'）').join('；')]);
  const sheets=[{name:'账单摘要',rows:summary,widths:[26,125]},payTable(base.period,base.client,data,internal)];
