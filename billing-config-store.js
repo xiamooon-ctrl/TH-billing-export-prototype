@@ -16,11 +16,15 @@ const bad=m=>{throw Error(m)};
 // service. It is NOT the operator-maintained MiniMax configuration store.
 const CONTRACT_CALENDAR_HOLIDAYS=Object.freeze(['2026-11-11','2026-12-25','2027-01-01','2027-02-08']);
 function isBusyDate(date){if(!validDate(date))return false;const wd=new Date(date+'T00:00:00Z').getUTCDay();return wd>=1&&wd<=5&&!CONTRACT_CALENDAR_HOLIDAYS.includes(date)}
-function dayWindows(model,date){
- if(model!=='示例模型 A')return [{segment:'全天',windows:[[0,1440]]}];
+function dayWindows(model,date,billingPeriods){
+ const busyIdle=billingPeriods?billingPeriods.some(x=>x.segment==='忙时')&&billingPeriods.some(x=>x.segment==='闲时'):model==='示例模型 A';
+ if(!busyIdle)return [{segment:'全天',windows:[[0,1440]]}];
  if(!isBusyDate(date))return [{segment:'闲时',windows:[[0,1440]]}];
  return [{segment:'忙时',windows:[[540,1260]]},{segment:'闲时',windows:[[0,540],[1260,1440]]}];
 }
+const ITEMS_BY_MODEL=Object.freeze({'示例模型 A':['未命中输入Token','缓存读取Token','输出Token'],'示例模型 B':['图片输入','图片输出（高清）','图片输出（标清）'],'示例模型 C':['视频输出']});
+const ITEM_QUANTITY_UNITS=Object.freeze({'未命中输入Token':'Token','缓存读取Token':'Token','输出Token':'Token','图片输入':'张','图片输出（高清）':'张','图片输出（标清）':'张','视频输出':'秒'});
+const UNIT_SIZES=Object.freeze({'Token':1,'千Token':1000,'百万Token':1000000,'张':1,'秒':1});
 const CONTRACTS=(()=>{
  const rows=[];
  for(const [i,name] of ['A','B','C','D'].entries())for(const [j,model] of MODELS.slice(0,3).entries()){
@@ -28,27 +32,33 @@ const CONTRACTS=(()=>{
   if(name==='B'&&j===2)continue;
   const client={id:'DEMO-1000'+(i+1),name:'示例客户'+name},id='DEMO-CONTRACT-'+name+'-'+['A','B','C'][j],factor=i+1;
   const formalStart=name==='B'&&j===1?null:'2026-11-03T'+(j===0?'12:00':'00:00');
-  const row={id,client,model,modelId:MODEL_IDS[model],formalStart,priceRecords:[]};
-  const add=(version,effective,end,segment,unit,price)=>row.priceRecords.push({version,effective,end,segment,unit,price:price.map(n=>n*factor)});
+  const contractStart=name==='D'&&j===0?'2026-11-10':'2026-10-26',contractEnd=name==='D'&&j===2?'2026-11-20':'';
+  const billingPeriods=j===0?[{segment:'忙时',description:'工作日 09:00–21:00（非演示节假日）'},{segment:'闲时',description:'其余时段'}]:[{segment:'全天',description:'00:00–24:00'}];
+  const row={id,client,model,modelId:MODEL_IDS[model],contractStart,contractEnd,formalStart,billingPeriods,priceRecords:[]};
+  const add=(version,versionState,effective,end,segment,billingItem,unit,price)=>row.priceRecords.push({version,versionState,effective,end,segment,billingItem,unit,price:Number((price*factor).toFixed(12))});
   if(j===0){
-   add('V1','2026-10-26','2026-11-15','忙时','百万Token',[2,.2,8]);
-   add('V1','2026-10-26','2026-11-15','闲时','百万Token',[1,.1,4]);
-   add('V2','2026-11-16','','忙时','百万Token',[3,.3,9]);
-   add('V2','2026-11-16','','闲时','百万Token',[1.5,.15,5]);
+   for(const [segment,base,next] of [['忙时',[2,.2,8],[3,.3,9]],['闲时',[1,.1,4],[1.5,.15,5]]]){
+    for(const [k,item] of ITEMS_BY_MODEL[model].entries()){
+     // The three billing items deliberately have different price version dates.
+     const oldEnd=['2026-11-15','2026-11-17','2026-11-19'][k],newStart=['2026-11-16','2026-11-18','2026-11-20'][k];
+     const unit=['百万Token','千Token','Token'][k],divisor=[1,1000,1000000][k];
+     add('V1','历史','2026-10-26',oldEnd,segment,item,unit,base[k]/divisor);
+     add('V2','当前',newStart,'',segment,item,unit,next[k]/divisor);
+    }
+   }
   }else if(j===1){
-   add('V1','2026-10-26',name==='C'?'2026-11-10':'','全天','千Token',[.0015,.00015,.006]);
-  }else add('V1','2026-10-26','','全天','Token',[.0000022,.0000003,.0000065]);
+   ITEMS_BY_MODEL[model].forEach((item,k)=>add('V1',name==='C'&&k===1?'历史':'当前','2026-10-26',name==='C'&&k===1?'2026-11-10':'','全天',item,'张',[.02,.08,.04][k]));
+  }else ITEMS_BY_MODEL[model].forEach(item=>add('V1','当前','2026-10-26','','全天',item,'秒',.12));
   rows.push(row);
  }
  return rows;
 })();
 function contractGet(clientId,model){const r=CONTRACTS.find(c=>c.client.id===clientId&&(c.model===model||c.modelId===model));return r?copy(r):undefined}
-function normalizeContractPrice(row){
- const factor={'Token':1000000,'千Token':1000,'百万Token':1}[row.unit];
- if(!factor||!Array.isArray(row.price)||row.price.length!==3)bad('合同价单位或三类单价缺失');
- // Keep the source unit explicitly; normalize to workbook's 元/百万Token.
- // Reject rather than round an unsupported price precision.
- return row.price.map(x=>number(number(x,12,'合同结算单价')*factor,6,'标准化合同价'));
+function contractPrice(row){
+ const unitSize=UNIT_SIZES[row.unit],quantityUnit=ITEM_QUANTITY_UNITS[row.billingItem];
+ if(!unitSize||!quantityUnit||!(quantityUnit==='Token'?['Token','千Token','百万Token'].includes(row.unit):row.unit===quantityUnit))bad('合同计费项或单位缺失、不匹配');
+ const value=number(row.price,12,'合同最终结算单价');
+ return {unit:row.unit,quantityUnit,unitSize,price:Number(value.toFixed(12))};
 }
 function contractFail(kind,message){const e=Error(message);e.kind=kind;throw e;}
 
@@ -201,23 +211,31 @@ function dateScope(period,cycle){
 function deriveContract(r,period,cycle,scope){
  if(!r)contractFail('contract','未查询到客户模型的有效合同，请联系商务核对合同');
  if(!validStamp(r.formalStart))contractFail('contract','合同缺正式计费开始时间，请核对合同');
- const start=scope.lo+'T00:00',end=scope.hi+'T23:59',from=r.formalStart>start?r.formalStart:start;
+ if(!validDate(r.contractStart)||r.contractEnd&&(!validDate(r.contractEnd)||r.contractEnd<r.contractStart))contractFail('contract','合同有效期缺失或无效，请核对合同');
+ const start=scope.lo+'T00:00',contractStart=r.contractStart+'T00:00',end=scope.hi+'T23:59',from=[start,r.formalStart].sort().at(-1);
  if(from>end)contractFail('contract','本账期尚未正式计费，请核对合同生效时间');
+ // The demo has continuous formal usage. Never truncate already-observed
+ // formal usage just because contract validity does not cover the period.
+ if(from<contractStart)contractFail('contract',from.slice(0,10)+' 已有正式计费用量但合同尚未生效，请核对合同');
+ if(r.contractEnd&&end.slice(0,10)>r.contractEnd)contractFail('contract','所选账期存在合同到期后的正式计费用量，请核对续签合同');
  const days=[];
- for(let d=new Date(from.slice(0,10)+'T00:00:00Z');iso(d)<=scope.hi;d.setUTCDate(d.getUTCDate()+1)){
+ for(let d=new Date(from.slice(0,10)+'T00:00:00Z');iso(d)<=end.slice(0,10);d.setUTCDate(d.getUTCDate()+1)){
   const date=iso(d),startMin=date===from.slice(0,10)?minOf(from):0,slots=[];
-  for(const {segment,windows} of dayWindows(r.model,date)){
+  for(const {segment,windows} of dayWindows(r.model,date,r.billingPeriods)){
    const fullMinutes=windows.reduce((n,[a,b])=>n+b-a,0),minutes=windows.reduce((n,[a,b])=>n+Math.max(0,b-Math.max(a,startMin)),0);
    if(!minutes)continue;
-   const active=r.priceRecords.filter(p=>p.segment===segment&&validDate(p.effective)&&p.effective<=date&&(!p.end||validDate(p.end)&&date<=p.end));
-   if(active.length!==1)contractFail('price',date+' '+segment+(active.length?'存在多个有效合同价版本':'缺少有效合同价')+'，请联系商务核对定价');
-   const row=active[0];let normalized;
-   try{normalized=normalizeContractPrice(row)}catch(e){contractFail('price',date+' '+segment+' '+e.message+'，请联系商务核对定价')}
-   slots.push({slot:segment,minutes,fullMinutes,effective:row.effective,version:row.version,contractId:r.id,sourceUnit:row.unit,price:normalized});
+   const items=ITEMS_BY_MODEL[r.model].map(billingItem=>{
+    const active=r.priceRecords.filter(p=>p.segment===segment&&p.billingItem===billingItem&&validDate(p.effective)&&p.effective<=date&&(!p.end||validDate(p.end)&&date<=p.end));
+    if(active.length!==1)contractFail('price',date+' '+segment+' '+billingItem+(active.length?'存在多个有效合同价版本':'缺少有效合同价')+'，请联系商务核对定价');
+    const row=active[0];let normalized;
+    try{normalized=contractPrice(row)}catch(e){contractFail('price',date+' '+segment+' '+billingItem+' '+e.message+'，请联系商务核对定价')}
+    return {billingItem,effective:row.effective,end:row.end,version:row.version,versionState:row.versionState,contractId:r.id,...normalized};
+   });
+   slots.push({slot:segment,minutes,fullMinutes,items});
   }
   days.push({date,slots});
  }
- return {client:r.client,mode:'pay',model:r.model,models:[r.model],modelId:r.modelId,contractId:r.id,source:'contract',formalStart:r.formalStart,period,cycle,from,end,days};
+ return {client:r.client,mode:'pay',model:r.model,models:[r.model],modelId:r.modelId,contractId:r.id,source:'contract',contractStart:r.contractStart,contractEnd:r.contractEnd,formalStart:r.formalStart,period,cycle,from,end,days};
 }
 function derive(record,period,cycle,scope){
  const r=normalize(record),start=scope.lo+'T00:00',end=scope.hi+'T23:59',from=r.formalStart>start?r.formalStart:start;

@@ -89,12 +89,11 @@ function sumRat(arr){return arr.reduce((x,y)=>rational(x[0]*y[1]+y[0]*x[1],x[1]*
 const rawYuan=r=>Number(r[0])/Number(r[1])/100;
 function roundYuan(r){return Number((2n*r[0]+r[1])/(2n*r[1]))/100}
 function payTable(period,client,data){
- const rows=[['日期','模型名称','计费时段','成功调用次数','总输入 Token','缓存读取 Token','缓存写入 Token','未命中输入 Token','输出 Token','总 Token','未命中输入单价（元/百万 Token）','缓存读取单价（元/百万 Token）','输出单价（元/百万 Token）','当日金额（元）']];
+ const rows=[['日期','模型名称','计费时段','计费项','用量（Token/张/秒）','合同计费单位','最终合同单价（元）','费用（元）']];
  for(const [i,r] of data.items.entries()){
-  const n=i+2;
-  rows.push([r.date,r.model,r.segment,r.calls,r.input,r.cache,r.write,fx('E'+n+'-F'+n,r.miss),r.output,fx('E'+n+'+I'+n,r.total),...r.price.map(p=>num(p/100,0)),fx('(H'+n+'*K'+n+'+F'+n+'*L'+n+'+I'+n+'*M'+n+')/1000000',rawYuan(r.raw),2)]);
+  const n=i+2;rows.push([r.date,r.model,r.segment,r.billingItem,r.quantity,r.unit,num(r.price,0),fx('E'+n+'*G'+n+'/'+r.unitSize,rawYuan(r.raw),2)]);
  }
- return {name:'普通按量',rows,widths:[16,18,14,17,18,18,18,20,17,18,27,27,25,23]};
+ return {name:'普通按量',rows,widths:[16,18,14,24,19,16,24,18]};
 }
 function amountExpression(parts){
  const terms=parts.filter(p=>p.count>0).map(p=>"'"+p.sheet+"'!"+p.column+"2:"+p.column+(p.count+1));
@@ -151,4 +150,4 @@ document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{document.quer
 document.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-range]').forEach(x=>x.classList.toggle('selected',x===b));$('usage-custom').hidden=b.dataset.range!=='自定义';$('range-caption').textContent=b.dataset.range==='自定义'?'选择用量统计日期（非财务账期）':'示例日期范围 · '+b.dataset.range});
 if($('usage-time'))$('usage-time').onchange=()=>$('usage-custom').hidden=$('usage-time').value!=='自定义';
 
-</script><script src="billing-config-store.js?v=custom-1"></script><script src="billing-params-calc.js?v=custom-1"></script><script>refreshClosedMonth()</script></body></html>
+</script><script src="billing-config-store.js?v=contract-items-1"></script><script src="billing-params-calc.js?v=contract-items-1"></script><script>refreshClosedMonth()</script></body></html>
