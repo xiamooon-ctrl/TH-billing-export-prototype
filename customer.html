@@ -140,11 +140,11 @@ $('export-form').onsubmit=e=>{
  if(!refreshClosedMonth())return;
  try{
   const {parts,missing,reasons}=BillingConfig.find(currentClient.id,models,period,cycle);
-  if(missing.length){error.textContent='以下模型无法按所选账期出账：'+missing.map(model=>model+'（'+reasons[model]+'）').join('、')+'。请联系商务对接人。';return}
+  if(missing.length){error.textContent='所选账期内存在数据未就绪，请联系商务对接人。';return}
   const data=makeParamBill(parts,false);
   download(currentClient.name+'_TokenHub参考账单_'+cycleLabel(cycle)+'_'+period+'.xlsx',data);
   $('export-modal').close();toast('参考账单导出成功，XLSX 开始下载。');
- }catch(err){error.textContent=err.message.includes('商务')?err.message:err.message+' 请联系商务对接人。'}
+ }catch(err){error.textContent='所选账期内存在数据未就绪，请联系商务对接人。'}
 };
 // Original usage actions are shown as non-production placeholders.
 document.querySelectorAll('[data-legacy]').forEach(b=>b.onclick=()=>toast(b.dataset.legacy+'入口保留。本次仅演示账单导出，不连接生产用量。'));
@@ -152,4 +152,4 @@ document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{document.quer
 document.querySelectorAll('[data-range]').forEach(b=>b.onclick=()=>{document.querySelectorAll('[data-range]').forEach(x=>x.classList.toggle('selected',x===b));$('usage-custom').hidden=b.dataset.range!=='自定义';$('range-caption').textContent=b.dataset.range==='自定义'?'选择用量统计日期（非财务账期）':'示例日期范围 · '+b.dataset.range});
 if($('usage-time'))$('usage-time').onchange=()=>$('usage-custom').hidden=$('usage-time').value!=='自定义';
 
-</script><script src="billing-config-store.js?v=cycle-visible-1"></script><script src="billing-params-calc.js?v=summary-simple-1"></script><script>refreshClosedMonth()</script></body></html>
+</script><script src="billing-config-store.js?v=strict-local-preview-2"></script><script src="billing-params-calc.js?v=strict-local-preview-2"></script><script>refreshClosedMonth()</script></body></html>

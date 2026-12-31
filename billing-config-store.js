@@ -64,13 +64,14 @@ function contractFail(kind,message){const e=Error(message);e.kind=kind;throw e;}
 
 function number(v,d,label,max=Infinity){
  if(v===null||v===undefined||String(v).trim()==='')bad(label+'不能为空。');
+ if(typeof v!=='number'&&(typeof v!=='string'||!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?$/.test(v.trim())))bad(label+'必须为有效数值。');
  const n=Number(v),scale=10**d,scaled=Math.round(n*scale);
  if(!Number.isFinite(n)||n<0||n>max||!Number.isSafeInteger(scaled)||Math.abs(n*scale-scaled)>1e-5)bad(label+'无效，必须为非负数且最多'+d+'位小数。');
  return n;
 }
 function price(values,label='三类单价'){
  if(!Array.isArray(values)||values.length!==3)bad(label+'必须填写三类非负单价。');
- return values.map(v=>number(v,6,label));
+ return values.map((v,i)=>number(v,6,label+'（'+['未命中输入','缓存读取','输出'][i]+'）'));
 }
 function tpm(v){const n=number(v,0,'每日计费TPM');if(!Number.isSafeInteger(n)||!Number.isSafeInteger(n*1440))bad('计费TPM必须为有效非负整数。');return n;}
 function rangesOf(input,kind,halfOpen=kind==='tpm'){
@@ -81,11 +82,11 @@ function rangesOf(input,kind,halfOpen=kind==='tpm'){
   const lo=r.lo,hi=r.hi??'',v=r.values;
   if(!validDate(lo)||!(hi===''||validDate(hi))||hi&&(halfOpen?hi<=lo:hi<lo))bad(label+'第'+(i+1)+'段起止日期无效。');
   let values;
-  if(kind==='price')values=price(v,label);
+  try{if(kind==='price')values=price(v,label);
   else{
    if(!Array.isArray(v)||v.length!==1)bad(label+'第'+(i+1)+'段缺少数值。');
    values=[kind==='tpm'?tpm(v[0]):v[0]==='pending'?'pending':number(v[0],2,label,100)];
-  }
+  }}catch(e){bad(lo+' 起的'+label+'日期段：'+e.message)}
   return {lo,hi,values};
  }).sort((a,b)=>a.lo.localeCompare(b.lo));
  for(let i=1;i<rows.length;i++)if(!rows[i-1].hi||(halfOpen?rows[i].lo<rows[i-1].hi:rows[i].lo<=rows[i-1].hi))bad(label+'日期段不可重叠：'+rows[i].lo+'。');
@@ -123,20 +124,21 @@ function normalize(p,updatedAt){
  if(!client||!/^DEMO-\d+$/.test(client.id)||!/^示例客户/.test(client.name)||model!=='MiniMax'||mode!=='tpm'||p.models?.length>1)bad('请按客户实际计费模式逐模型保存演示配置。');
  if(!validStamp(formalStart))bad('请填写有效的转正时间。');
  const item={id:idFor(client.id,model),client:copy(client),model,modelId:MODEL_IDS[model],models:[model],mode,formalStart,updatedAt:updatedAt||p.updatedAt||new Date().toISOString(),status:p.status||'已保存'};
-  const ui=p.ui||{},source=ui.ranges||{},splitPrice=!!ui.splitPrice;
-  let basePrice=[],priceRows=rangesOf(source.price,'price');
-  if(Array.isArray(ui.basePrice)&&ui.basePrice.length&&ui.basePrice.some(v=>String(v??'').trim()!==''))basePrice=price(ui.basePrice,'三类折前单价');
-  if(!splitPrice&&basePrice.length)priceRows=[{lo:formalStart.slice(0,10),hi:'',values:basePrice.slice()}];
-  // Price is always stored as date segments even if the editor uses one base price.
-  if(!splitPrice&&!basePrice.length&&priceRows.length===1)basePrice=priceRows[0].values.slice();
-  item.ui={tpmRangeVersion:2,ranges:{tpm:migrateTpmRanges(source.tpm,ui),discount:rangesOf(source.discount,'discount'),price:priceRows},basePrice,splitPrice};
+  const ui=p.ui||{},source=ui.ranges||{},hasExplicitPrice=Object.prototype.hasOwnProperty.call(source,'price');
+  let priceRows=rangesOf(source.price,'price');
+  // Explicit price ranges, including an empty array, are the source of truth.
+  // Only records predating the field may migrate an actual old single price.
+  if(!hasExplicitPrice&&!ui.splitPrice&&Array.isArray(ui.basePrice)&&ui.basePrice.length&&ui.basePrice.some(v=>String(v??'').trim()!=='')){
+   priceRows=[{lo:formalStart.slice(0,10),hi:'',values:price(ui.basePrice,'三类折前单价')}];
+  }
+  item.ui={tpmRangeVersion:2,ranges:{tpm:migrateTpmRanges(source.tpm,ui),discount:rangesOf(source.discount,'discount'),price:priceRows},basePrice:[],splitPrice:true};
  return item;
 }
 function seed(){
  const client={id:'DEMO-10001',name:'示例客户A'},formalStart='2026-11-03T00:00';
  return ['MiniMax'].map(model=>{
   const rec={client,model,mode:'tpm',formalStart,status:'已保存'};
-   rec.ui={tpmRangeVersion:2,ranges:{tpm:[{lo:'2026-11-03',hi:'2026-11-15',values:[32000]},{lo:'2026-11-15',hi:'2026-11-19',values:[48000]},{lo:'2026-11-19',hi:'2026-11-20',values:[0]},{lo:'2026-11-20',hi:'',values:[48000]}],discount:[{lo:'2026-11-03',hi:'2026-11-14',values:[80]},{lo:'2026-11-15',hi:'',values:[70]}],price:[{lo:'2026-11-03',hi:'',values:[2.4,.18,7.6]}]},basePrice:[2.4,.18,7.6],splitPrice:false};
+   rec.ui={tpmRangeVersion:2,ranges:{tpm:[{lo:'2026-11-03',hi:'2026-11-15',values:[32000]},{lo:'2026-11-15',hi:'2026-11-19',values:[48000]},{lo:'2026-11-19',hi:'2026-11-20',values:[0]},{lo:'2026-11-20',hi:'',values:[48000]}],discount:[{lo:'2026-11-03',hi:'2026-11-14',values:[80]},{lo:'2026-11-15',hi:'',values:[70]}],price:[{lo:'2026-11-03',hi:'',values:[2.4,.18,7.6]}]},basePrice:[],splitPrice:true};
   return normalize(rec,'2026-12-01T00:00:00.000Z');
  });
 }
@@ -150,7 +152,12 @@ function read(){
  // pricing now comes entirely from the independent contract source.
  let changed=legacy||data.some(r=>r.mode!=='tpm');
  const migrated=data.filter(r=>r.mode==='tpm').map(r=>{
-  if(r.ui?.tpmRangeVersion===2)return r;
+  if(r.ui?.tpmRangeVersion===2&&Object.prototype.hasOwnProperty.call(r.ui.ranges||{},'price')){
+   if(r.ui.splitPrice===true&&Array.isArray(r.ui.basePrice)&&r.ui.basePrice.length===0)return r;
+   // Retire duplicate legacy fields without interpreting or rewriting the
+   // explicit ranges, including invalid/empty ranges that must block export.
+   changed=true;return {...r,ui:{...r.ui,basePrice:[],splitPrice:true}};
+  }
   const normalized=normalize(r);changed=true;return {...r,ui:normalized.ui};
  });
  if(changed)write(migrated);
@@ -217,7 +224,7 @@ function deriveContract(r,period,cycle,scope){
  // The demo has continuous formal usage. Never truncate already-observed
  // formal usage just because contract validity does not cover the period.
  if(from<contractStart)contractFail('contract',from.slice(0,10)+' 已有正式计费用量但合同尚未生效，请核对合同');
- if(r.contractEnd&&end.slice(0,10)>r.contractEnd)contractFail('contract','所选账期存在合同到期后的正式计费用量，请核对续签合同');
+ if(r.contractEnd&&end.slice(0,10)>r.contractEnd)contractFail('contract',[from.slice(0,10),nextDate(r.contractEnd)].sort().at(-1)+' 已有正式计费用量但合同已到期，请核对续签合同');
  const days=[];
  for(let d=new Date(from.slice(0,10)+'T00:00:00Z');iso(d)<=end.slice(0,10);d.setUTCDate(d.getUTCDate()+1)){
   const date=iso(d),startMin=date===from.slice(0,10)?minOf(from):0,slots=[];
@@ -267,7 +274,7 @@ function find(clientId,models,period,cycle){
    else parts.push(deriveContract(contractGet(clientId,model),period,cycle,scope));
   }catch(e){missing.push(model);reasons[model]=e.message;missingKinds[model]=isTpm?'tpm':e.kind||'contract';}
  }
- return {parts,missing,reasons,missingKinds};
+ return {parts:missing.length?[]:parts,missing,reasons,missingKinds};
 }
 window.BillingContracts=Object.freeze({list:()=>copy(CONTRACTS),get:contractGet,isBusyDate,holidayDates:()=>CONTRACT_CALENDAR_HOLIDAYS.slice(),dayWindows:(model,date)=>copy(dayWindows(model,date))});
 window.BillingConfig=Object.freeze({list,get,getByModel,save,remove,find,maxClosedMonth,maxSettledDate,assertClosedMonth,periodBounds:dateScope,key:KEY});

@@ -89,7 +89,7 @@ const begin=tr.querySelector('.begin'),end=tr.querySelector('.end');begin.value=
 if(kind==='discount'){const state=tr.querySelector('.discount-state'),input=tr.querySelector('.entry');state.value=pending?'pending':'confirmed';const refresh=()=>{const isPending=state.value==='pending';input.disabled=isPending;input.placeholder=isPending?'前台按100%参考':'请输入';};state.onchange=refresh;refresh()}
 tr.querySelector('.remove').onclick=()=>tr.remove();$(c.list).append(tr)}
 for(const [kind,c] of Object.entries(cfg)){for(const entry of record?.ui?.ranges?.[kind]||[])row(kind,entry)}
-if(record?.ui?.splitPrice===false&&record?.ui?.basePrice?.length===3&&!$('priceRows').rows.length)row('price',{lo:record.formalStart.slice(0,10),hi:'',values:record.ui.basePrice});
+if(record?.ui?.splitPrice===false&&record?.ui?.basePrice?.length===3&&!Object.prototype.hasOwnProperty.call(record.ui.ranges||{},'price')&&!$('priceRows').rows.length)row('price',{lo:record.formalStart.slice(0,10),hi:'',values:record.ui.basePrice});
 if(!record&&!$('tpmRows').rows.length)row('tpm');
 document.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>row(b.dataset.add));
 function fail(t){throw Error(t)}
