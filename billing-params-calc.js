@@ -7,10 +7,8 @@ const iso=d=>d.toISOString().slice(0,10);
 const dateOK=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s+'T00:00:00Z'))&&iso(new Date(s+'T00:00:00Z'))===s;
 function stamp(s){return typeof s==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s)&&dateOK(s.slice(0,10))&&Number(s.slice(11,13))<24&&Number(s.slice(14,16))<60;}
 function dateBounds(p){
- if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(p.period||''))fail('请选择有效账单月份。');
- if(!['financial','calendar','natural'].includes(p.cycle))fail('请选择账期类型。');
- const [y,m]=p.period.split('-').map(Number),fin=p.cycle==='financial';
- return [iso(new Date(Date.UTC(y,fin?m-2:m-1,fin?26:1))),iso(new Date(Date.UTC(y,fin?m-1:m,fin?25:0)))];
+ const {lo,hi}=window.BillingConfig.periodBounds(p.period,p.cycle);
+ return [lo,hi];
 }
 function daysBetween(a,b){const days=[];for(let d=new Date(a+'T00:00:00Z');iso(d)<=b;d.setUTCDate(d.getUTCDate()+1))days.push(iso(d));return days}
 const minute=s=>Number(s.slice(11,13))*60+Number(s.slice(14,16));
@@ -119,9 +117,9 @@ function makeParamBill(payload,internal=true){
  if(!internal&&pendingUsage.length)fail('所选账期存在待核对用量或费用，暂不可导出，请联系商务对接人。');
  const parts=[{sheet:'普通按量',column:internal?'R':'N',count:items.length},{sheet:'MiniMax日计费',column:'R',count:days.length}];
  const [lo,hi]=dateBounds(base),summary=[
- [internal?'运营内部核对账单（虚构演示）':'客户参考账单（虚构演示）'],['客户名称',base.client.name],['租户ID',base.client.id],['账单月份',base.period],['币种','CNY'],['生成时间',new Date().toISOString()],
+ [internal?'运营内部核对账单（虚构演示）':'客户参考账单（虚构演示）'],['客户名称',base.client.name],['租户ID',base.client.id],[base.cycle==='custom'?'账单区间':'账单月份',base.cycle==='custom'?lo+' 至 '+hi:base.period],['币种','CNY'],['生成时间',new Date().toISOString()],
  ['账单金额合计（元）',valid.length?fx(amountExpression(parts),roundYuan(sumRat(valid.map(r=>r.raw))),1):null],
- ['账期类型',base.cycle==='financial'?'财务月（上月26日至本月25日）':'自然月'],['账期范围',lo+' 00:00 至 '+hi+' 23:59（上海时间）'],['实际计费起点',ranges.join('；')],['模型筛选',models.join('、')],
+ ['账期类型',base.cycle==='custom'?'自定义时间范围（按日，含开始及结束日）':base.cycle==='financial'?'财务月（上月26日至本月25日）':'自然月'],['账期范围',lo+' 00:00 至 '+hi+' 23:59（上海时间）'],['实际计费起点',ranges.join('；')],['模型筛选',models.join('、')],
  ['合计说明','普通按量使用正式计费合同及历史有效结算价，统一换算为元/百万Token；缓存写入不重复计费；每日/时段原始金额先汇总，最后按分舍入。'],
  ['数据说明','本账单客户、用量、单价、TPM及折扣均为虚构演示；系统取数仅计正式生效后范围；整数示例数据便于手工核验。'],
  internal?['内部用途','仅供内部使用，勿直接对客发放']:['结算声明','账单数据仅供参考，实际费用以最终商务对接确认的结算口径为准']

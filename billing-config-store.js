@@ -169,13 +169,31 @@ function maxClosedMonth(cycle,now=new Date()){
  if(cycle==='calendar'||parts.day<=25){if(--m===0){m=12;y--}}
  return String(y).padStart(4,'0')+'-'+String(m).padStart(2,'0');
 }
+// For custom intervals, use the latest completed financial-month end as
+// the demo settlement cutoff. This does not assert actual financial settlement.
+function maxSettledDate(now=new Date()){return maxClosedMonth('financial',now)+'-25'}
+function customScope(period){
+ if(typeof period!=='string'||!/^\d{4}-\d{2}-\d{2}~\d{4}-\d{2}-\d{2}$/.test(period))bad('请选择完整的自定义开始和结束日期。');
+ const [lo,hi]=period.split('~');
+ if(!validDate(lo)||!validDate(hi))bad('请选择有效的自定义起止日期。');
+ if(lo>hi)bad('开始日期不能晚于结束日期。');
+ return {lo,hi};
+}
 function assertClosedMonth(period,cycle,now=new Date()){
+ cycle=cycleOf(cycle);
+ if(cycle==='custom'){
+  const {hi}=customScope(period),cutoff=maxSettledDate(now);
+  if(hi>cutoff)bad('结束日期超出已结束财务月的演示结算范围，最晚可选 '+cutoff+'（上海时间）。');
+  return period;
+ }
  if(typeof period!=='string'||!/^\d{4}-(0[1-9]|1[0-2])$/.test(period))bad('请选择有效账单月份。');
  const max=maxClosedMonth(cycle,now);
  if(period>max)bad('所选账期尚未结束，暂不能导出。当前可选的最近完整账单月份为 '+max+'（上海时间）。');
  return period;
 }
 function dateScope(period,cycle){
+ cycle=cycleOf(cycle);
+ if(cycle==='custom')return customScope(period);
  if(!/^\d{4}-(0[1-9]|1[0-2])$/.test(period||'')||!['financial','calendar'].includes(cycle))bad('请选择有效账期。');
  const [y,m]=period.split('-').map(Number),fin=cycle==='financial';
  return {lo:iso(new Date(Date.UTC(y,fin?m-2:m-1,fin?26:1))),hi:iso(new Date(Date.UTC(y,fin?m-1:m,fin?25:0)))};
@@ -234,5 +252,5 @@ function find(clientId,models,period,cycle){
  return {parts,missing,reasons,missingKinds};
 }
 window.BillingContracts=Object.freeze({list:()=>copy(CONTRACTS),get:contractGet,isBusyDate,holidayDates:()=>CONTRACT_CALENDAR_HOLIDAYS.slice(),dayWindows:(model,date)=>copy(dayWindows(model,date))});
-window.BillingConfig=Object.freeze({list,get,getByModel,save,remove,find,maxClosedMonth,assertClosedMonth,key:KEY});
+window.BillingConfig=Object.freeze({list,get,getByModel,save,remove,find,maxClosedMonth,maxSettledDate,assertClosedMonth,periodBounds:dateScope,key:KEY});
 })();
